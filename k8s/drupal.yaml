@@ -1,0 +1,118 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drupal-init
+  namespace: kenyans
+data:
+  settings.php: |
+    <?php
+    $databases['default']['default'] = [
+      'database'  => getenv('DB_NAME'),
+      'username'  => getenv('DB_USER'),
+      'password'  => getenv('DB_PASS'),
+      'host'      => getenv('DB_HOST'),
+      'port'      => '3306',
+      'driver'    => 'mysql',
+      'prefix'    => '',
+      'collation' => 'utf8mb4_general_ci',
+    ];
+    $settings['hash_salt'] = getenv('HASH_SALT');
+    $settings['trusted_host_patterns'] = ['^games\.app\.boxraft\.com$', '^localhost$'];
+    $settings['config_sync_directory'] = 'sites/default/files/sync';
+    $settings['file_private_path'] = 'sites/default/files/private';
+    $settings['reverse_proxy'] = TRUE;
+    $settings['reverse_proxy_addresses'] = ['10.42.0.0/16'];
+  init.sh: |
+    #!/bin/sh
+    set -e
+    export PATH="/opt/drupal/vendor/bin:$PATH"
+    cd /opt/drupal
+    DEF=/opt/drupal/web/sites/default
+    if [ ! -f "$DEF/default.settings.php" ]; then
+      echo "seeding sites/default from image..."
+      cp -a /opt/drupal/sites-default-seed/. "$DEF"/
+    fi
+    cp /init/settings.php "$DEF/settings.php"
+    mkdir -p "$DEF/files/sync" "$DEF/files/private"
+    chown -R www-data:www-data "$DEF"
+    chmod 644 "$DEF/settings.php"
+    echo "waiting for database..."
+    until php -r '$h=getenv("DB_HOST");$u=getenv("DB_USER");$p=getenv("DB_PASS");try{new PDO("mysql:host=$h;port=3306",$u,$p);exit(0);}catch(Exception $e){exit(1);}'; do sleep 3; done
+    echo "database reachable."
+    if ! drush status --field=bootstrap 2>/dev/null | grep -qi successful; then
+      echo "installing Drupal (standard profile)..."
+      drush -y site:install standard --site-name="Kenyans Games" --account-name=admin --account-pass="$ADMIN_PASS"
+    fi
+    echo "enabling game modules..."
+    drush -y en letter_dash kilimani_clues spelling_bee treasure_hunt word_scramble
+    drush -y updatedb || true
+    drush cr || true
+    echo "init complete."
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: drupal-default
+  namespace: kenyans
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 5Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drupal
+  namespace: kenyans
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: drupal }
+  template:
+    metadata:
+      labels: { app: drupal }
+    spec:
+      initContainers:
+        - name: init
+          image: ghcr.io/boxraft/kenyans-games:latest
+          imagePullPolicy: Always
+          command: ["sh","/init/init.sh"]
+          envFrom:
+            - secretRef: { name: kenyans-secrets }
+          volumeMounts:
+            - { name: default, mountPath: /opt/drupal/web/sites/default }
+            - { name: init, mountPath: /init }
+      containers:
+        - name: drupal
+          image: ghcr.io/boxraft/kenyans-games:latest
+          imagePullPolicy: Always
+          ports: [{ containerPort: 80 }]
+          envFrom:
+            - secretRef: { name: kenyans-secrets }
+          volumeMounts:
+            - { name: default, mountPath: /opt/drupal/web/sites/default }
+          resources:
+            limits: { memory: "768Mi" }
+          readinessProbe:
+            httpGet: { path: /, port: 80, httpHeaders: [{ name: Host, value: games.app.boxraft.com }] }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: 80, httpHeaders: [{ name: Host, value: games.app.boxraft.com }] }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+      volumes:
+        - name: default
+          persistentVolumeClaim: { claimName: drupal-default }
+        - name: init
+          configMap: { name: drupal-init }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: drupal
+  namespace: kenyans
+spec:
+  selector: { app: drupal }
+  ports: [{ port: 80, targetPort: 80 }]
