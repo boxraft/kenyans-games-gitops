@@ -45,6 +45,7 @@ data:
     fi
     echo "enabling game modules..."
     drush -y en letter_dash kilimani_clues spelling_bee treasure_hunt word_scramble
+    drush -y config:set system.site page.front /letter-dash || true
     drush -y updatedb || true
     drush cr || true
     echo "init complete."
@@ -95,11 +96,11 @@ spec:
           resources:
             limits: { memory: "768Mi" }
           readinessProbe:
-            httpGet: { path: /, port: 80, httpHeaders: [{ name: Host, value: games.app.boxraft.com }] }
+            httpGet: { path: /user/login, port: 80, httpHeaders: [{ name: Host, value: games.app.boxraft.com }] }
             initialDelaySeconds: 15
             periodSeconds: 10
           livenessProbe:
-            httpGet: { path: /, port: 80, httpHeaders: [{ name: Host, value: games.app.boxraft.com }] }
+            httpGet: { path: /user/login, port: 80, httpHeaders: [{ name: Host, value: games.app.boxraft.com }] }
             initialDelaySeconds: 60
             periodSeconds: 30
       volumes:
